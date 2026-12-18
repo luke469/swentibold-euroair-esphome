@@ -1,0 +1,838 @@
+# Requires custom:button-card (install via HACS / Home Assistant Marketplace)
+# Replace placeholder room & climate entity IDs with your own sensors.
+
+views:
+  - title: Home Climate & Ventilation
+    path: home-climate
+    icon: mdi:home-thermometer-outline
+    type: sections
+    max_columns: 3
+    sections:
+      # =====================================================================
+      # COLUMN 1: VENTILATION TACHOMETER, "WHY ACTIVE?" ENGINE & CONTROLS
+      # =====================================================================
+      - type: grid
+        cards:
+          - type: heading
+            heading: Ventilation & Root-Cause Analysis
+            heading_style: title
+            icon: mdi:fan-auto
+
+          # --- 1. Animated SVG Tachometer + Live "Why is this state active?" Box ---
+          - type: custom:button-card
+            entity: switch.ventilation_power
+            show_icon: false
+            show_name: false
+            show_state: false
+            tap_action:
+              action: more-info
+            triggers_update:
+              - sensor.time
+              - switch.ventilation_power
+              - sensor.ventilation_power_watts
+              - select.swentibold_euroair_fan_stage
+              - switch.swentibold_euroair_holiday_night_mode
+              - switch.swentibold_euroair_manual_summer_damper_byps
+              - number.swentibold_euroair_room_temperature_input_0x0085
+              - sensor.swentibold_euroair_extract_air_temperature
+              - sensor.swentibold_euroair_exhaust_outdoor_temperature
+              - sensor.swentibold_euroair_filter_remaining_time
+              - sensor.swentibold_euroair_unit_status_message
+              - binary_sensor.swentibold_euroair_filter_replacement_due
+              - automation.ventilation_demand_controlled_stage_power_management
+              - sensor.office_carbon_dioxide
+              - sensor.living_room_carbon_dioxide
+              - sensor.bedroom_carbon_dioxide
+              - sensor.office_humidity
+              - sensor.living_room_humidity
+              - sensor.bedroom_humidity
+              - sensor.office_temperature
+              - sensor.living_room_temperature
+              - sensor.bedroom_temperature
+              - sensor.outdoor_temperature
+              - sensor.outdoor_absolute_humidity
+            styles:
+              card:
+                - padding: 16px 16px 14px 16px
+                - border-radius: 18px
+              grid:
+                - grid-template-areas: '"tacho" "reason" "tele"'
+                - grid-template-columns: 1fr
+                - row-gap: 10px
+            custom_fields:
+              tacho: |
+                [[[
+                  const num = (id, fb = null) => {
+                    const v = parseFloat(states[id]?.state);
+                    return Number.isFinite(v) ? v : fb;
+                  };
+
+                  const isOn = states['switch.ventilation_power']?.state === 'on';
+                  const stageStr = states['select.swentibold_euroair_fan_stage']?.state || 'Stage 1';
+                  const stageNum = !isOn ? 0 : (stageStr === 'Stage 3' ? 3 : (stageStr === 'Stage 2' ? 2 : 1));
+                  const watt = num('sensor.ventilation_power_watts', 0);
+                  const tOut = num('sensor.outdoor_temperature', num('sensor.swentibold_euroair_exhaust_outdoor_temperature', 0));
+                  const timeStr = states['sensor.time']?.state || '';
+                  const hr = /^\d{2}:\d{2}$/.test(timeStr) ? parseInt(timeStr.slice(0, 2), 10) : new Date().getHours();
+                  const lockNight = (hr >= 23 || hr < 6);
+                  const lockTemp = tOut < 10.0;
+                  const lock3 = lockTemp || lockNight;
+                  const lock3Lbl = (lockTemp && lockNight) ? '🔒 <10°/23h' : (lockNight ? '🔒 23–6h' : '🔒 <10°C');
+                  const nightOn = states['switch.swentibold_euroair_holiday_night_mode']?.state === 'on';
+                  const bypsOn = states['switch.swentibold_euroair_manual_summer_damper_byps']?.state === 'on';
+
+                  const angles = [-84, -28, 28, 84];
+                  const needleDeg = angles[stageNum];
+                  const colors = ['#10b981', '#06b6d4', '#f59e0b', '#ef4444'];
+                  const activeColor = !isOn ? '#10b981' : colors[stageNum];
+
+                  const cx = 160, cy = 142, r = 112;
+                  const pt = (deg, rad) => {
+                    const a = (deg * Math.PI) / 180;
+                    return `${(cx + rad * Math.sin(a)).toFixed(1)},${(cy - rad * Math.cos(a)).toFixed(1)}`;
+                  };
+                  const arc = (a1, a2, rad) => `M ${pt(a1, rad)} A ${rad} ${rad} 0 ${(a2 - a1) > 180 ? 1 : 0} 1 ${pt(a2, rad)}`;
+
+                  const segs = [
+                    { a1: -110, a2: -58, col: '#10b981', lbl: 'OFF', la: -84, active: stageNum === 0 },
+                    { a1: -53,  a2: -2,  col: '#06b6d4', lbl: 'STAGE 1', la: -27.5, active: stageNum === 1 },
+                    { a1: 2,    a2: 53,  col: '#f59e0b', lbl: 'STAGE 2', la: 27.5, active: stageNum === 2 },
+                    { a1: 58,   a2: 110, col: lock3 ? '#64748b' : '#ef4444', lbl: lock3 ? lock3Lbl : 'STAGE 3', la: 84, active: stageNum === 3 }
+                  ];
+
+                  let arcsSvg = '';
+                  for (const s of segs) {
+                    const op = s.active ? '1' : '0.24';
+                    const sw = s.active ? '18' : '13';
+                    const dash = (s.la === 84 && lock3) ? 'stroke-dasharray="5,4"' : '';
+                    arcsSvg += `<path d="${arc(s.a1, s.a2, r)}" fill="none" stroke="${s.col}" stroke-width="${sw}" stroke-linecap="round" opacity="${op}" ${dash}/>`;
+                    const lp = pt(s.la, r - 27).split(',');
+                    const fw = s.active ? '700' : '500';
+                    const lop = s.active ? '1' : '0.65';
+                    arcsSvg += `<text x="${lp[0]}" y="${lp[1]}" text-anchor="middle" dominant-baseline="middle" fill="var(--primary-text-color)" opacity="${lop}" font-size="9.5" font-weight="${fw}">${s.lbl}</text>`;
+                  }
+
+                  const mainLabel = !isOn ? 'STANDBY (OFF)' : stageStr.toUpperCase();
+                  const badges = [];
+                  if (nightOn) badges.push('🌙 Holiday/Night');
+                  if (bypsOn) badges.push('🍃 ByPs');
+                  if (lockNight) badges.push('🌙 Stage 3 Quiet Hours (23–6h)');
+                  if (lockTemp) badges.push(`❄️ Stage 3 Locked (${tOut.toFixed(1)} °C)`);
+                  const badgeHtml = badges.length
+                    ? `<div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:4px;">` +
+                      badges.map(b => `<span style="font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(125,125,125,0.15);color:var(--secondary-text-color);">${b}</span>`).join('') +
+                      `</div>`
+                    : '';
+
+                  return `
+                    <div style="display:flex;flex-direction:column;align-items:center;">
+                      <svg viewBox="0 0 320 182" style="width:100%;max-width:330px;overflow:visible;">
+                        ${arcsSvg}
+                        <g transform="rotate(${needleDeg}, ${cx}, ${cy})" style="transition: transform 0.8s cubic-bezier(0.34, 1.56, 0.64, 1);">
+                          <polygon points="${cx - 4},${cy} ${cx},${cy - 92} ${cx + 4},${cy}" fill="${activeColor}" />
+                          <circle cx="${cx}" cy="${cy}" r="9" fill="${activeColor}" />
+                          <circle cx="${cx}" cy="${cy}" r="3.5" fill="var(--card-background-color, #fff)" />
+                        </g>
+                        <text x="${cx}" y="${cy + 23}" text-anchor="middle" fill="${activeColor}" font-size="16" font-weight="800" letter-spacing="0.5">${mainLabel}</text>
+                        <text x="${cx}" y="${cy + 38}" text-anchor="middle" fill="var(--secondary-text-color)" font-size="11.5">${isOn ? watt.toFixed(1) + ' W Power Draw' : '0.0 W · Powered off via Smart Plug'}</text>
+                      </svg>
+                      ${badgeHtml}
+                    </div>
+                  `;
+                ]]]
+              reason: |
+                [[[
+                  const num = (id, fb = null) => {
+                    const v = parseFloat(states[id]?.state);
+                    return Number.isFinite(v) ? v : fb;
+                  };
+                  const calcAh = (t, rh) => (6.112 * Math.exp((17.67 * t) / (t + 243.5)) * rh * 2.1674) / (273.15 + t);
+
+                  const rooms = [
+                    { name: 'Office', co2: num('sensor.office_carbon_dioxide'), rh: num('sensor.office_humidity'), t: num('sensor.office_temperature') },
+                    { name: 'Living Room', co2: num('sensor.living_room_carbon_dioxide'), rh: num('sensor.living_room_humidity'), t: num('sensor.living_room_temperature') },
+                    { name: 'Bedroom', co2: num('sensor.bedroom_carbon_dioxide'), rh: num('sensor.bedroom_humidity'), t: num('sensor.bedroom_temperature') }
+                  ];
+
+                  let co2Max = 0, co2Room = '–', rhMax = 0, rhRoom = '–', ahInMax = 0;
+                  for (const r of rooms) {
+                    if (r.co2 !== null && r.co2 > co2Max) { co2Max = r.co2; co2Room = r.name; }
+                    if (r.rh !== null && r.rh > rhMax) { rhMax = r.rh; rhRoom = r.name; }
+                    if (r.t !== null && r.rh !== null) {
+                      const ah = calcAh(r.t, r.rh);
+                      if (ah > ahInMax) ahInMax = ah;
+                    }
+                  }
+
+                  const ahOut = num('sensor.outdoor_absolute_humidity', null);
+                  const rhEffectiveOk = (ahOut === null) || (ahInMax > (ahOut + 1.0));
+                  const rhEff = rhEffectiveOk ? rhMax : 0;
+                  const tOut = num('sensor.outdoor_temperature', num('sensor.swentibold_euroair_exhaust_outdoor_temperature', 0));
+                  const timeStr = states['sensor.time']?.state || '';
+                  const hr = /^\d{2}:\d{2}$/.test(timeStr) ? parseInt(timeStr.slice(0, 2), 10) : new Date().getHours();
+                  const lockNight = (hr >= 23 || hr < 6);
+                  const lockTemp = tOut < 10.0;
+                  const isOn = states['switch.ventilation_power']?.state === 'on';
+                  const stage = states['select.swentibold_euroair_fan_stage']?.state || 'Stage 1';
+                  const autoOn = states['automation.ventilation_demand_controlled_stage_power_management']?.state === 'on';
+                  const statusMsg = states['sensor.swentibold_euroair_unit_status_message']?.state || 'OK';
+                  const filterWarn = states['binary_sensor.swentibold_euroair_filter_replacement_due']?.state === 'on';
+
+                  const drivers = [];
+                  for (const r of rooms) {
+                    if (r.co2 !== null && r.co2 >= 950) drivers.push(`${r.name} CO₂ ${Math.round(r.co2)} ppm`);
+                    if (rhEffectiveOk && r.rh !== null && r.rh >= 58) drivers.push(`${r.name} RH ${Math.round(r.rh)} %`);
+                  }
+
+                  let icon = '✅', border = '#10b981', title = 'Why is this state active?', text = '';
+
+                  if (statusMsg !== 'OK' && statusMsg !== 'unavailable' && statusMsg !== 'unknown') {
+                    icon = '⚠️'; border = '#ef4444';
+                    title = 'Active Hardware Fault / Warning';
+                    text = `EuroAir reports: <b>${statusMsg}</b>.`;
+                  } else if (!isOn) {
+                    if (co2Max < 950 && rhEff < 58) {
+                      icon = '🌿'; border = '#10b981';
+                      title = 'Powered Off — All Rooms Within Ideal Range';
+                      text = `Peak CO₂: <b>${Math.round(co2Max)} ppm</b> (${co2Room}, threshold 950 ppm) · Peak RH: <b>${Math.round(rhMax)} %</b> (${rhRoom}, threshold 58 %).`;
+                      if (rhMax >= 58 && !rhEffectiveOk && ahOut !== null) {
+                        text += `<br><span style="opacity:0.85;">Muggy-air guard: Outdoor air (${ahOut.toFixed(1)} g/m³) is more humid than indoor air (${ahInMax.toFixed(1)} g/m³).</span>`;
+                      }
+                    } else {
+                      icon = '⏸️'; border = '#f59e0b';
+                      title = autoOn ? 'Ventilation Demand Detected' : 'Automation Paused / Manual Off';
+                      text = `Threshold exceeded (${drivers.join(' · ')})${autoOn ? ' – turning on at next trigger.' : ', but demand-control automation is disabled.'}`;
+                    }
+                  } else {
+                    const lc = states['switch.ventilation_power']?.last_changed;
+                    const runMin = lc ? Math.floor((Date.now() - new Date(lc).getTime()) / 60000) : 99;
+                    const allGood = co2Max < 780 && (rhMax < 54 || !rhEffectiveOk);
+
+                    if (co2Max >= 1500 || rhEff >= 70) {
+                      if (lockTemp && lockNight) {
+                        icon = '🌙'; border = '#f59e0b';
+                        title = `Capped at ${stage} (Quiet Hours & Cold Lock)`;
+                        text = `High load (${drivers.join(' · ')}), but <b>Stage 3 is locked due to quiet hours (23–6h) and ${tOut.toFixed(1)} °C outdoor temp</b>.`;
+                      } else if (lockNight) {
+                        icon = '🌙'; border = '#f59e0b';
+                        title = `Capped at ${stage} (Quiet Hours 23:00–06:00)`;
+                        text = `High load (${drivers.join(' · ')}), but <b>Stage 3 is locked between 23:00 and 06:00</b>.`;
+                      } else if (lockTemp) {
+                        icon = '❄️'; border = '#f59e0b';
+                        title = `Capped at ${stage} (Cold-Air Protection < 10 °C)`;
+                        text = `High load (${drivers.join(' · ')}), but <b>Stage 3 is locked at ${tOut.toFixed(1)} °C outdoor temperature</b>.`;
+                      } else {
+                        icon = '🚀'; border = '#ef4444';
+                        title = `${stage} — Maximum Boost Ventilation`;
+                        text = `Triggered by <b>${drivers.join(' · ')}</b> (Outdoor ${tOut.toFixed(1)} °C ≥ 10 °C, outside quiet hours).`;
+                      }
+                    } else if (stage === 'Stage 3') {
+                      icon = '🔄'; border = '#ef4444';
+                      title = 'Stage 3 — Hysteresis Run-On';
+                      text = `Holding Stage 3 until CO₂ < 1300 ppm & RH < 65 % (currently <b>${Math.round(co2Max)} ppm</b> / <b>${Math.round(rhMax)} %</b>).`;
+                    } else if (co2Max >= 1150 || rhEff >= 63) {
+                      icon = '💨'; border = '#f59e0b';
+                      title = `${stage} — Elevated Demand`;
+                      text = `Triggered by <b>${drivers.join(' · ')}</b> (Stage 2 threshold: ≥ 1150 ppm / ≥ 63 %).`;
+                    } else if (stage === 'Stage 2' && (co2Max >= 1000 || rhEff >= 59)) {
+                      icon = '🔄'; border = '#f59e0b';
+                      title = 'Stage 2 — Hysteresis Run-On';
+                      text = `Holding Stage 2 until all rooms drop below 1000 ppm & 59 % (currently <b>${Math.round(co2Max)} ppm</b> in ${co2Room}).`;
+                    } else if (allGood) {
+                      const rem = Math.max(0, 15 - runMin);
+                      icon = '⏳'; border = '#10b981';
+                      title = rem > 0 ? `Minimum Runtime Active (~${rem} min left)` : 'Indoor Air Fresh — Ready to Power Off';
+                      text = `All rooms within target (max <b>${Math.round(co2Max)} ppm</b> < 780 ppm · <b>${Math.round(rhMax)} %</b> < 54 %).`;
+                    } else if (drivers.length > 0) {
+                      icon = '🍃'; border = '#06b6d4';
+                      title = `${stage} — Quiet Base Ventilation`;
+                      text = `Triggered by <b>${drivers.join(' · ')}</b>. Running until all rooms drop below 780 ppm & 54 %.`;
+                    } else {
+                      icon = '🍃'; border = '#06b6d4';
+                      title = `${stage} — Purging to Target (< 780 ppm)`;
+                      text = `Currently max <b>${Math.round(co2Max)} ppm</b> (${co2Room}) and <b>${Math.round(rhMax)} %</b> (${rhRoom}) – finishing purge below 780 ppm / 54 %.`;
+                    }
+
+                    if (filterWarn) {
+                      text += `<br><b style="color:#ef4444;">⚠️ Notice: Filter replacement is due!</b>`;
+                    }
+                  }
+
+                  return `
+                    <div style="text-align:left;padding:11px 13px;border-radius:12px;background:rgba(125,125,125,0.08);border-left:4px solid ${border};">
+                      <div style="font-size:12.5px;font-weight:700;color:var(--primary-text-color);margin-bottom:3px;">${icon} ${title}</div>
+                      <div style="font-size:12px;line-height:1.42;color:var(--secondary-text-color);">${text}</div>
+                    </div>
+                  `;
+                ]]]
+              tele: |
+                [[[
+                  const val = (id, unit = '') => {
+                    const v = parseFloat(states[id]?.state);
+                    return Number.isFinite(v) ? `${v.toFixed(1)}${unit}` : '–';
+                  };
+                  const tAb = val('sensor.swentibold_euroair_extract_air_temperature', ' °C');
+                  const tFo = val('sensor.swentibold_euroair_exhaust_outdoor_temperature', ' °C');
+                  const tRef = val('number.swentibold_euroair_room_temperature_input_0x0085', ' °C');
+                  const filt = val('sensor.swentibold_euroair_filter_remaining_time', ' d');
+
+                  const box = (lbl, v) => `
+                    <div style="flex:1;min-width:68px;padding:7px 6px;border-radius:10px;background:rgba(125,125,125,0.06);text-align:center;">
+                      <div style="font-size:10px;color:var(--secondary-text-color);">${lbl}</div>
+                      <div style="font-size:13px;font-weight:700;color:var(--primary-text-color);margin-top:2px;">${v}</div>
+                    </div>`;
+
+                  return `<div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    ${box('Extract Air', tAb)}
+                    ${box('Exhaust/Out', tFo)}
+                    ${box('Room Ref.', tRef)}
+                    ${box('Filter Left', filt)}
+                  </div>`;
+                ]]]
+
+          # --- 2. Quick Controls ---
+          - type: tile
+            entity: switch.ventilation_power
+            name: Main Power (Smart Plug)
+            icon: mdi:power
+            color: green
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: automation.ventilation_demand_controlled_stage_power_management
+            name: Auto Demand (CO₂/RH)
+            icon: mdi:robot-happy-outline
+            color: cyan
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: select.swentibold_euroair_fan_stage
+            name: Fan Stage (EuroAir)
+            icon: mdi:fan
+            color: cyan
+            features:
+              - type: select-options
+            grid_options:
+              columns: 12
+
+          - type: tile
+            entity: switch.swentibold_euroair_holiday_night_mode
+            name: Holiday / Night
+            icon: mdi:weather-night
+            color: indigo
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: switch.swentibold_euroair_manual_summer_damper_byps
+            name: Summer Damper (ByPs)
+            icon: mdi:valve
+            color: amber
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: number.swentibold_euroair_damper_opening_temperature_p41
+            name: Damper Opening Temp (P41)
+            icon: mdi:thermometer-auto
+            features:
+              - type: numeric-input
+                style: buttons
+            grid_options:
+              columns: 12
+
+          # --- 3. Filter Status & Maintenance ---
+          - type: heading
+            heading: Filter Status & Maintenance
+            heading_style: subtitle
+            icon: mdi:air-filter
+
+          - type: tile
+            entity: sensor.swentibold_euroair_unit_status_message
+            name: Unit Status
+            icon: mdi:alert-circle-check-outline
+            color: green
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: sensor.swentibold_euroair_filter_remaining_time
+            name: Filter Remaining
+            icon: mdi:calendar-clock
+            color: teal
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: number.swentibold_euroair_filter_replacement_interval
+            name: Interval (Weeks)
+            icon: mdi:cog-clockwise
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: button.swentibold_euroair_reset_filter_counter
+            name: Reset Filter (HA + Unit)
+            icon: mdi:restore
+            color: red
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.swentibold_euroair_reset_filter_counter
+              confirmation:
+                text: "Confirm filter cleaned/replaced? Resets both the HA countdown timer and the EuroAir internal hardware filter counter."
+            grid_options:
+              columns: 6
+
+      # =====================================================================
+      # COLUMN 2: WHOLE-HOUSE CLIMATE, ROOM AIR QUALITY & HEATING
+      # =====================================================================
+      - type: grid
+        cards:
+          - type: heading
+            heading: Whole-House Climate
+            heading_style: title
+            icon: mdi:home-analytics
+
+          - type: custom:button-card
+            entity: weather.forecast_home
+            show_icon: false
+            show_name: false
+            show_state: false
+            triggers_update:
+              - sensor.office_carbon_dioxide
+              - sensor.living_room_carbon_dioxide
+              - sensor.bedroom_carbon_dioxide
+              - sensor.office_humidity
+              - sensor.living_room_humidity
+              - sensor.bedroom_humidity
+              - sensor.office_temperature
+              - sensor.living_room_temperature
+              - sensor.bedroom_temperature
+              - sensor.outdoor_temperature
+              - sensor.outdoor_humidity
+              - sensor.outdoor_absolute_humidity
+            styles:
+              card:
+                - padding: 14px 16px
+                - border-radius: 18px
+              grid:
+                - grid-template-areas: '"main"'
+                - grid-template-columns: 1fr
+            custom_fields:
+              main: |
+                [[[
+                  const num = (id, fb = null) => {
+                    const v = parseFloat(states[id]?.state);
+                    return Number.isFinite(v) ? v : fb;
+                  };
+                  const co2s = ['sensor.office_carbon_dioxide','sensor.living_room_carbon_dioxide','sensor.bedroom_carbon_dioxide'].map(e => num(e)).filter(v => v !== null);
+                  const rhs  = ['sensor.office_humidity','sensor.living_room_humidity','sensor.bedroom_humidity'].map(e => num(e)).filter(v => v !== null);
+                  const ts   = ['sensor.office_temperature','sensor.living_room_temperature','sensor.bedroom_temperature'].map(e => num(e)).filter(v => v !== null);
+
+                  const maxCo2 = co2s.length ? Math.max(...co2s) : 0;
+                  const maxRh  = rhs.length  ? Math.max(...rhs)  : 0;
+                  const avgT   = ts.length   ? (ts.reduce((a,b) => a+b, 0) / ts.length) : 0;
+
+                  const tOut  = num('sensor.outdoor_temperature', 0);
+                  const rhOut = num('sensor.outdoor_humidity', 0);
+                  const ahOut = num('sensor.outdoor_absolute_humidity', 0);
+
+                  let grade = 'Excellent Indoor Climate', col = '#10b981', badge = 'OPTIMAL';
+                  if (maxCo2 >= 1500 || maxRh >= 70) {
+                    grade = 'Poor Air Quality', col = '#ef4444'; badge = 'HIGH LOAD';
+                  } else if (maxCo2 >= 1150 || maxRh >= 63) {
+                    grade = 'Elevated CO₂ / Humidity'; col = '#f59e0b'; badge = 'STAGE 2';
+                  } else if (maxCo2 >= 950 || maxRh >= 58) {
+                    grade = 'Slightly Elevated Air Load'; col = '#06b6d4'; badge = 'BASE VENT';
+                  } else if (maxCo2 >= 780) {
+                    grade = 'Good Indoor Air'; col = '#22c55e'; badge = 'GOOD';
+                  }
+
+                  return `
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                      <div style="text-align:left;">
+                        <span style="font-size:10px;font-weight:800;padding:2px 8px;border-radius:999px;background:${col}22;color:${col};letter-spacing:0.6px;">${badge}</span>
+                        <div style="font-size:16px;font-weight:800;color:var(--primary-text-color);margin-top:5px;">${grade}</div>
+                        <div style="font-size:12px;color:var(--secondary-text-color);margin-top:2px;">
+                          Avg <b>${avgT.toFixed(1)} °C</b> · Peak <b>${Math.round(maxCo2)} ppm</b> · Peak <b>${Math.round(maxRh)} %</b>
+                        </div>
+                      </div>
+                      <div style="text-align:right;padding:8px 11px;border-radius:12px;background:rgba(125,125,125,0.08);min-width:98px;">
+                        <div style="font-size:10px;color:var(--secondary-text-color);">OUTDOOR</div>
+                        <div style="font-size:16px;font-weight:800;color:var(--primary-text-color);">${tOut.toFixed(1)} °C</div>
+                        <div style="font-size:11px;color:var(--secondary-text-color);">${Math.round(rhOut)} % · ${ahOut.toFixed(1)} g/m³</div>
+                      </div>
+                    </div>
+                  `;
+                ]]]
+
+          # --- Room 1: Office ---
+          - type: custom:button-card
+            entity: sensor.office_carbon_dioxide
+            show_icon: false
+            show_name: false
+            show_state: false
+            tap_action:
+              action: more-info
+            triggers_update:
+              - sensor.office_temperature
+              - sensor.office_humidity
+              - sensor.office_carbon_dioxide
+              - climate.office_thermostat
+            styles:
+              card:
+                - padding: 13px 15px
+                - border-radius: 16px
+              grid:
+                - grid-template-areas: '"room"'
+                - grid-template-columns: 1fr
+            custom_fields:
+              room: |
+                [[[
+                  const num = (id, fb = 0) => { const v = parseFloat(states[id]?.state); return Number.isFinite(v) ? v : fb; };
+                  const t = num('sensor.office_temperature', 0);
+                  const rh = num('sensor.office_humidity', 0);
+                  const co2 = num('sensor.office_carbon_dioxide', 0);
+                  const ah = (6.112 * Math.exp((17.67 * t) / (t + 243.5)) * rh * 2.1674) / (273.15 + t);
+                  const cl = states['climate.office_thermostat'];
+                  const target = parseFloat(cl?.attributes?.temperature);
+                  const heating = cl?.attributes?.hvac_action === 'heating';
+                  const heatTag = Number.isFinite(target)
+                    ? `<span style="color:${heating ? '#f97316' : 'var(--secondary-text-color)'};font-weight:${heating ? '700' : '500'};">${heating ? '🔥' : '🎯'} ${target.toFixed(1)} °C</span>`
+                    : '';
+                  const col = (co2 >= 1500 || rh >= 70) ? '#ef4444' : (co2 >= 1150 || rh >= 63) ? '#f59e0b' : (co2 >= 950 || rh >= 58) ? '#06b6d4' : '#10b981';
+                  const pct = Math.min(100, Math.max(8, ((co2 - 400) / 1400) * 100));
+
+                  return `
+                    <div>
+                      <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <div style="display:flex;align-items:center;gap:8px;">
+                          <span style="width:10px;height:10px;border-radius:50%;background:${col};display:inline-block;"></span>
+                          <span style="font-size:14.5px;font-weight:700;color:var(--primary-text-color);">🖥️ Office</span>
+                        </div>
+                        <span style="font-size:14px;font-weight:800;color:${col};">${Math.round(co2)} ppm</span>
+                      </div>
+                      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--secondary-text-color);margin-top:6px;flex-wrap:wrap;gap:6px;">
+                        <span>🌡️ <b>${t.toFixed(1)} °C</b></span>
+                        ${heatTag}
+                        <span>💧 <b>${Math.round(rh)} %</b> (${ah.toFixed(1)} g/m³)</span>
+                      </div>
+                      <div style="height:5px;width:100%;background:rgba(125,125,125,0.15);border-radius:999px;margin-top:8px;overflow:hidden;">
+                        <div style="height:100%;width:${pct.toFixed(0)}%;background:${col};border-radius:999px;transition:width 0.5s;"></div>
+                      </div>
+                    </div>
+                  `;
+                ]]]
+
+          # --- Room 2: Living Room ---
+          - type: custom:button-card
+            entity: sensor.living_room_carbon_dioxide
+            show_icon: false
+            show_name: false
+            show_state: false
+            tap_action:
+              action: more-info
+            triggers_update:
+              - sensor.living_room_temperature
+              - sensor.living_room_humidity
+              - sensor.living_room_carbon_dioxide
+              - climate.living_room_thermostat
+            styles:
+              card:
+                - padding: 13px 15px
+                - border-radius: 16px
+              grid:
+                - grid-template-areas: '"room"'
+                - grid-template-columns: 1fr
+            custom_fields:
+              room: |
+                [[[
+                  const num = (id, fb = 0) => { const v = parseFloat(states[id]?.state); return Number.isFinite(v) ? v : fb; };
+                  const t = num('sensor.living_room_temperature', 0);
+                  const rh = num('sensor.living_room_humidity', 0);
+                  const co2 = num('sensor.living_room_carbon_dioxide', 0);
+                  const ah = (6.112 * Math.exp((17.67 * t) / (t + 243.5)) * rh * 2.1674) / (273.15 + t);
+                  const cl = states['climate.living_room_thermostat'];
+                  const target = parseFloat(cl?.attributes?.temperature);
+                  const heating = cl?.attributes?.hvac_action === 'heating';
+                  const heatTag = Number.isFinite(target)
+                    ? `<span style="color:${heating ? '#f97316' : 'var(--secondary-text-color)'};font-weight:${heating ? '700' : '500'};">${heating ? '🔥' : '🎯'} ${target.toFixed(1)} °C</span>`
+                    : '';
+                  const col = (co2 >= 1500 || rh >= 70) ? '#ef4444' : (co2 >= 1150 || rh >= 63) ? '#f59e0b' : (co2 >= 950 || rh >= 58) ? '#06b6d4' : '#10b981';
+                  const pct = Math.min(100, Math.max(8, ((co2 - 400) / 1400) * 100));
+
+                  return `
+                    <div>
+                      <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <div style="display:flex;align-items:center;gap:8px;">
+                          <span style="width:10px;height:10px;border-radius:50%;background:${col};display:inline-block;"></span>
+                          <span style="font-size:14.5px;font-weight:700;color:var(--primary-text-color);">🛋️ Living Room</span>
+                        </div>
+                        <span style="font-size:14px;font-weight:800;color:${col};">${Math.round(co2)} ppm</span>
+                      </div>
+                      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--secondary-text-color);margin-top:6px;flex-wrap:wrap;gap:6px;">
+                        <span>🌡️ <b>${t.toFixed(1)} °C</b></span>
+                        ${heatTag}
+                        <span>💧 <b>${Math.round(rh)} %</b> (${ah.toFixed(1)} g/m³)</span>
+                      </div>
+                      <div style="height:5px;width:100%;background:rgba(125,125,125,0.15);border-radius:999px;margin-top:8px;overflow:hidden;">
+                        <div style="height:100%;width:${pct.toFixed(0)}%;background:${col};border-radius:999px;transition:width 0.5s;"></div>
+                      </div>
+                    </div>
+                  `;
+                ]]]
+
+          # --- Room 3: Bedroom ---
+          - type: custom:button-card
+            entity: sensor.bedroom_carbon_dioxide
+            show_icon: false
+            show_name: false
+            show_state: false
+            tap_action:
+              action: more-info
+            triggers_update:
+              - sensor.bedroom_temperature
+              - sensor.bedroom_humidity
+              - sensor.bedroom_carbon_dioxide
+              - climate.bedroom_thermostat
+            styles:
+              card:
+                - padding: 13px 15px
+                - border-radius: 16px
+              grid:
+                - grid-template-areas: '"room"'
+                - grid-template-columns: 1fr
+            custom_fields:
+              room: |
+                [[[
+                  const num = (id, fb = 0) => { const v = parseFloat(states[id]?.state); return Number.isFinite(v) ? v : fb; };
+                  const t = num('sensor.bedroom_temperature', 0);
+                  const rh = num('sensor.bedroom_humidity', 0);
+                  const co2 = num('sensor.bedroom_carbon_dioxide', 0);
+                  const ah = (6.112 * Math.exp((17.67 * t) / (t + 243.5)) * rh * 2.1674) / (273.15 + t);
+                  const cl = states['climate.bedroom_thermostat'];
+                  const target = parseFloat(cl?.attributes?.temperature);
+                  const heating = cl?.attributes?.hvac_action === 'heating';
+                  const heatTag = Number.isFinite(target)
+                    ? `<span style="color:${heating ? '#f97316' : 'var(--secondary-text-color)'};font-weight:${heating ? '700' : '500'};">${heating ? '🔥' : '🎯'} ${target.toFixed(1)} °C</span>`
+                    : '';
+                  const col = (co2 >= 1500 || rh >= 70) ? '#ef4444' : (co2 >= 1150 || rh >= 63) ? '#f59e0b' : (co2 >= 950 || rh >= 58) ? '#06b6d4' : '#10b981';
+                  const pct = Math.min(100, Math.max(8, ((co2 - 400) / 1400) * 100));
+
+                  return `
+                    <div>
+                      <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <div style="display:flex;align-items:center;gap:8px;">
+                          <span style="width:10px;height:10px;border-radius:50%;background:${col};display:inline-block;"></span>
+                          <span style="font-size:14.5px;font-weight:700;color:var(--primary-text-color);">🛏️ Bedroom</span>
+                        </div>
+                        <span style="font-size:14px;font-weight:800;color:${col};">${Math.round(co2)} ppm</span>
+                      </div>
+                      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--secondary-text-color);margin-top:6px;flex-wrap:wrap;gap:6px;">
+                        <span>🌡️ <b>${t.toFixed(1)} °C</b></span>
+                        ${heatTag}
+                        <span>💧 <b>${Math.round(rh)} %</b> (${ah.toFixed(1)} g/m³)</span>
+                      </div>
+                      <div style="height:5px;width:100%;background:rgba(125,125,125,0.15);border-radius:999px;margin-top:8px;overflow:hidden;">
+                        <div style="height:100%;width:${pct.toFixed(0)}%;background:${col};border-radius:999px;transition:width 0.5s;"></div>
+                      </div>
+                    </div>
+                  `;
+                ]]]
+
+          - type: heading
+            heading: Heating & Room Thermostats
+            heading_style: subtitle
+            icon: mdi:radiator
+
+          - type: tile
+            entity: climate.main_thermostat
+            name: Main Heating Thermostat
+            icon: mdi:thermostat
+            features:
+              - type: target-temperature
+              - type: climate-hvac-modes
+                hvac_modes:
+                  - heat
+                  - "off"
+            grid_options:
+              columns: 12
+
+          - type: tile
+            entity: climate.office_thermostat
+            name: Office
+            icon: mdi:radiator
+            features:
+              - type: target-temperature
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: climate.living_room_thermostat
+            name: Living Room
+            icon: mdi:radiator
+            features:
+              - type: target-temperature
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: climate.study_thermostat
+            name: Study
+            icon: mdi:radiator
+            features:
+              - type: target-temperature
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: climate.dining_room_thermostat
+            name: Dining Room
+            icon: mdi:radiator
+            features:
+              - type: target-temperature
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: climate.kitchen_thermostat
+            name: Kitchen
+            icon: mdi:radiator
+            features:
+              - type: target-temperature
+            grid_options:
+              columns: 6
+
+          - type: tile
+            entity: climate.bedroom_thermostat
+            name: Bedroom
+            icon: mdi:radiator
+            features:
+              - type: target-temperature
+            grid_options:
+              columns: 6
+
+      # =====================================================================
+      # COLUMN 3: GAUGES & 24H HISTORY GRAPHS
+      # =====================================================================
+      - type: grid
+        cards:
+          - type: heading
+            heading: Gauges & 24h Trends
+            heading_style: title
+            icon: mdi:chart-areaspline
+
+          - type: gauge
+            entity: sensor.office_carbon_dioxide
+            name: CO₂ Office
+            unit: ppm
+            min: 400
+            max: 1800
+            needle: true
+            segments:
+              - from: 400
+                color: "#10b981"
+              - from: 950
+                color: "#06b6d4"
+              - from: 1150
+                color: "#f59e0b"
+              - from: 1500
+                color: "#ef4444"
+            grid_options:
+              columns: 6
+
+          - type: gauge
+            entity: sensor.living_room_carbon_dioxide
+            name: CO₂ Living Room
+            unit: ppm
+            min: 400
+            max: 1800
+            needle: true
+            segments:
+              - from: 400
+                color: "#10b981"
+              - from: 950
+                color: "#06b6d4"
+              - from: 1150
+                color: "#f59e0b"
+              - from: 1500
+                color: "#ef4444"
+            grid_options:
+              columns: 6
+
+          - type: gauge
+            entity: sensor.bedroom_carbon_dioxide
+            name: CO₂ Bedroom
+            unit: ppm
+            min: 400
+            max: 1800
+            needle: true
+            segments:
+              - from: 400
+                color: "#10b981"
+              - from: 950
+                color: "#06b6d4"
+              - from: 1150
+                color: "#f59e0b"
+              - from: 1500
+                color: "#ef4444"
+            grid_options:
+              columns: 6
+
+          - type: gauge
+            entity: sensor.ventilation_power_watts
+            name: Ventilation Power
+            unit: W
+            min: 0
+            max: 130
+            needle: true
+            segments:
+              - from: 0
+                color: "#10b981"
+              - from: 15
+                color: "#06b6d4"
+              - from: 38
+                color: "#f59e0b"
+              - from: 75
+                color: "#ef4444"
+            grid_options:
+              columns: 6
+
+          - type: history-graph
+            title: Room CO₂ Levels (24 h)
+            hours_to_show: 24
+            entities:
+              - entity: sensor.office_carbon_dioxide
+                name: Office
+              - entity: sensor.living_room_carbon_dioxide
+                name: Living Room
+              - entity: sensor.bedroom_carbon_dioxide
+                name: Bedroom
+
+          - type: history-graph
+            title: Relative Humidity (24 h)
+            hours_to_show: 24
+            entities:
+              - entity: sensor.office_humidity
+                name: Office
+              - entity: sensor.living_room_humidity
+                name: Living Room
+              - entity: sensor.bedroom_humidity
+                name: Bedroom
+
+          - type: history-graph
+            title: Ventilation Temperatures & Power Draw (24 h)
+            hours_to_show: 24
+            entities:
+              - entity: sensor.swentibold_euroair_extract_air_temperature
+                name: EuroAir Extract Air
+              - entity: sensor.swentibold_euroair_exhaust_outdoor_temperature
+                name: EuroAir Exhaust Air
+              - entity: sensor.outdoor_temperature
+                name: Outdoor
+              - entity: sensor.ventilation_power_watts
+                name: Ventilation Power (W)

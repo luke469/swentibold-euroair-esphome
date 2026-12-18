@@ -1,0 +1,37 @@
+alias: "Ventilation: Sync Living Room Temperature to Swentibold EuroAir"
+description: >-
+  Synchronizes a reference indoor temperature sensor (e.g., living room) with
+  register 0x0085 of the Swentibold EuroAir on temperature change, HA startup,
+  and ESP32 reconnect so automatic summer damper control (P41) uses live room temperature.
+triggers:
+  - trigger: state
+    entity_id: sensor.living_room_temperature
+    not_to:
+      - unavailable
+      - unknown
+  - trigger: state
+    entity_id: number.swentibold_euroair_room_temperature_input_0x0085
+    from:
+      - unavailable
+      - unknown
+  - trigger: homeassistant
+    event: start
+conditions:
+  - condition: template
+    value_template: >-
+      {{ has_value('sensor.living_room_temperature') and
+         has_value('number.swentibold_euroair_room_temperature_input_0x0085') }}
+  - condition: template
+    value_template: >-
+      {% set new_val = ([10.0, (states('sensor.living_room_temperature') | float(20.0) | round(1)), 35.0] | sort)[1] %}
+      {% set old_val = states('number.swentibold_euroair_room_temperature_input_0x0085') | float(0.0) %}
+      {{ (new_val - old_val) | abs >= 0.1 }}
+actions:
+  - action: number.set_value
+    target:
+      entity_id: number.swentibold_euroair_room_temperature_input_0x0085
+    data:
+      value: >-
+        {{ ([10.0, (states('sensor.living_room_temperature') | float(20.0) | round(1)), 35.0] | sort)[1] }}
+mode: single
+max_exceeded: silent

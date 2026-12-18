@@ -1,0 +1,22 @@
+# ESPHome secrets, SSH keys & build artifacts
+secrets.yaml
+**/secrets.yaml
+gitkey*
+id_ed25519*
+id_rsa*
+*.key
+*.pem
+.esphome/
+**/.esphome/
+*.bin
+*.elf
+
+# Manufacturer PDFs & local backups (copyright / personal data)
+*.pdf
+*.bak
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

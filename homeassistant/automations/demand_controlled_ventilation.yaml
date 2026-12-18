@@ -1,0 +1,188 @@
+alias: "Ventilation: Demand-Controlled Stage & Power Management (CO2 & Humidity)"
+description: >-
+  Controls the Swentibold EuroAir (smart plug switch.ventilation_power + ESPHome Fan Stage 1–3)
+  based on CO2 and relative/absolute humidity across rooms. Powers off completely (0 W) when
+  indoor air quality is good; strictly locks out Stage 3 below 10 °C outdoor temperature and
+  during quiet night hours (23:00–06:00).
+triggers:
+  - trigger: state
+    entity_id:
+      - sensor.office_carbon_dioxide
+      - sensor.living_room_carbon_dioxide
+      - sensor.bedroom_carbon_dioxide
+      - sensor.office_humidity
+      - sensor.living_room_humidity
+      - sensor.bedroom_humidity
+      - sensor.outdoor_temperature
+      - sensor.swentibold_euroair_exhaust_outdoor_temperature
+  - trigger: time
+    at:
+      - "23:00:00"
+      - "06:00:00"
+  - trigger: time_pattern
+    minutes: "/5"
+  - trigger: homeassistant
+    event: start
+conditions: []
+actions:
+  - variables:
+      # --- Configurable Thresholds (with Hysteresis) ---
+      co2_on_stage1: 950
+      co2_off: 780
+      co2_up_stage2: 1150
+      co2_hold_stage2: 1000
+      co2_up_stage3: 1500
+      co2_hold_stage3: 1300
+
+      rh_on_stage1: 58
+      rh_off: 54
+      rh_up_stage2: 63
+      rh_hold_stage2: 59
+      rh_up_stage3: 70
+      rh_hold_stage3: 65
+
+      min_outdoor_temp_stage3: 10.0
+      quiet_night_start_hour: 23
+      quiet_night_end_hour: 6
+      min_runtime_seconds: 900
+
+      # --- Resilient Sensor Aggregation (ignores unavailable/unknown) ---
+      co2_values: >-
+        {{ [
+             states('sensor.office_carbon_dioxide'),
+             states('sensor.living_room_carbon_dioxide'),
+             states('sensor.bedroom_carbon_dioxide')
+           ] | select('is_number') | map('float') | list }}
+      co2_max: "{{ (co2_values | max) if (co2_values | count > 0) else 0.0 }}"
+
+      rh_values: >-
+        {{ [
+             states('sensor.office_humidity'),
+             states('sensor.living_room_humidity'),
+             states('sensor.bedroom_humidity')
+           ] | select('is_number') | map('float') | list }}
+      rh_max: "{{ (rh_values | max) if (rh_values | count > 0) else 0.0 }}"
+
+      # Compare indoor vs. outdoor absolute humidity (g/m³) so humid summer outdoor air
+      # is not pulled into cooler rooms just because indoor relative humidity is elevated
+      abs_indoor_max: >-
+        {%- set ns = namespace(vals=[]) -%}
+        {%- for r in [
+             ('sensor.office_temperature', 'sensor.office_humidity'),
+             ('sensor.living_room_temperature', 'sensor.living_room_humidity'),
+             ('sensor.bedroom_temperature', 'sensor.bedroom_humidity')
+           ] -%}
+          {%- if has_value(r[0]) and has_value(r[1]) -%}
+            {%- set t = states(r[0]) | float -%}
+            {%- set rh = states(r[1]) | float -%}
+            {%- set ah = (6.112 * (2.7182818 ** ((17.67 * t) / (t + 243.5))) * rh * 2.1674) / (273.15 + t) -%}
+            {%- set ns.vals = ns.vals + [ah] -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {{ (ns.vals | max | round(2)) if (ns.vals | count > 0) else 99.0 }}
+      humidity_vent_effective: >-
+        {{ (not has_value('sensor.outdoor_absolute_humidity')) or
+           (abs_indoor_max > (states('sensor.outdoor_absolute_humidity') | float(0.0) + 1.0)) }}
+      rh_effective: "{{ rh_max if humidity_vent_effective else 0.0 }}"
+
+      # Outdoor temperature with fallback to EuroAir NTC sensor (and 0.0 °C fail-safe to block Stage 3)
+      outdoor_temp: >-
+        {%- if has_value('sensor.outdoor_temperature') -%}
+          {{ states('sensor.outdoor_temperature') | float }}
+        {%- elif has_value('sensor.swentibold_euroair_exhaust_outdoor_temperature') -%}
+          {{ states('sensor.swentibold_euroair_exhaust_outdoor_temperature') | float }}
+        {%- else -%}
+          {{ 0.0 }}
+        {%- endif -%}
+
+      is_on: "{{ is_state('switch.ventilation_power', 'on') }}"
+      current_stage: "{{ states('select.swentibold_euroair_fan_stage') }}"
+      quiet_night_active: >-
+        {{ now().hour >= quiet_night_start_hour or now().hour < quiet_night_end_hour }}
+      allow_stage3: >-
+        {{ outdoor_temp >= min_outdoor_temp_stage3 and not quiet_night_active }}
+
+      # --- Demand & Hysteresis Calculation ---
+      turn_on_needed: >-
+        {{ co2_max >= co2_on_stage1 or rh_effective >= rh_on_stage1 }}
+      all_good: >-
+        {{ co2_max < co2_off and (rh_max < rh_off or not humidity_vent_effective) }}
+      should_run: >-
+        {{ turn_on_needed or (is_on and not all_good) }}
+
+      need_stage3: >-
+        {{ allow_stage3 and (
+             co2_max >= co2_up_stage3 or rh_effective >= rh_up_stage3 or
+             (is_on and current_stage == 'Stage 3' and
+              (co2_max >= co2_hold_stage3 or rh_effective >= rh_hold_stage3))
+           ) }}
+      need_stage2: >-
+        {{ co2_max >= co2_up_stage2 or rh_effective >= rh_up_stage2 or
+           (is_on and current_stage in ['Stage 2', 'Stage 3'] and
+            (co2_max >= co2_hold_stage2 or rh_effective >= rh_hold_stage2)) }}
+
+      target_stage: >-
+        {{ 'Stage 3' if need_stage3 else ('Stage 2' if need_stage2 else 'Stage 1') }}
+
+  - choose:
+      # 1. Unit was OFF and demand appeared -> Power ON smart plug + set target stage
+      - alias: "Power on and apply fan stage"
+        conditions:
+          - condition: template
+            value_template: "{{ not is_on and should_run }}"
+        sequence:
+          - if:
+              - condition: state
+                entity_id: switch.swentibold_euroair_holiday_night_mode
+                state: "on"
+            then:
+              - action: switch.turn_off
+                target:
+                  entity_id: switch.swentibold_euroair_holiday_night_mode
+          - action: select.select_option
+            target:
+              entity_id: select.swentibold_euroair_fan_stage
+            data:
+              option: "{{ target_stage }}"
+          - action: switch.turn_on
+            target:
+              entity_id: switch.ventilation_power
+          # Wait 12 s for EuroAir 230 V boot & FC 0x11 Carel handshake, then re-assert target stage
+          - delay: "00:00:12"
+          - action: select.select_option
+            target:
+              entity_id: select.swentibold_euroair_fan_stage
+            data:
+              option: "{{ target_stage }}"
+
+      # 2. Unit is already ON -> Adjust fan stage dynamically
+      - alias: "Adjust fan stage while running"
+        conditions:
+          - condition: template
+            value_template: "{{ is_on and should_run and current_stage != target_stage }}"
+        sequence:
+          - action: select.select_option
+            target:
+              entity_id: select.swentibold_euroair_fan_stage
+            data:
+              option: "{{ target_stage }}"
+
+      # 3. All rooms are fresh & minimum runtime elapsed -> Power OFF smart plug
+      - alias: "Power off when all rooms are within target range"
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ is_on and all_good and
+                 (now() - states.switch.ventilation_power.last_changed).total_seconds() >= min_runtime_seconds }}
+        sequence:
+          - action: select.select_option
+            target:
+              entity_id: select.swentibold_euroair_fan_stage
+            data:
+              option: "Stage 1"
+          - action: switch.turn_off
+            target:
+              entity_id: switch.ventilation_power
+
+mode: single
+max_exceeded: silent
