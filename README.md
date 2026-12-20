@@ -1,3 +1,5 @@
+> **Language / Sprache:** **🇬🇧 English** | **[🇩🇪 Deutsch](README.de.md)**
+
 # Swentibold EuroAir — ESPHome & Home Assistant Integration
 
 Local **ESPHome** and **Home Assistant** integration for **Swentibold EuroAir** central heat-recovery ventilation (MVHR / HRV) units via the onboard **`SK1` RS-485** terminal — **no cloud, no optional BMS expansion board, and no physical wall controller required**.
@@ -105,7 +107,8 @@ flowchart LR
 
 ```text
 swentibold-euroair-esphome/
-├── README.md
+├── README.md                                # English documentation
+├── README.de.md                             # German documentation (Deutsch)
 ├── LICENSE
 ├── esphome/
 │   ├── swentibold-euroair.yaml              # ESPHome configuration (ESP-IDF framework)
